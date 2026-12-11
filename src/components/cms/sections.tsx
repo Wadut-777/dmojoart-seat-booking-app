@@ -1,3 +1,4 @@
+import { mediaUrl } from "@/lib/media";
 import {
   ArrowRight,
   CalendarDays,
@@ -205,7 +206,7 @@ function DateBadge({ date, className }: { date: string | null; className?: strin
 function Hero() {
   const { data } = useBlock();
   const ed = useEditor();
-  const video = str(data, "videoUrl");
+  const video = mediaUrl(str(data, "videoUrl"));
   return (
     <section className="px-3 pt-24 sm:px-5 sm:pt-28">
       <div className="relative isolate mx-auto flex min-h-[80vh] max-w-7xl items-end overflow-hidden rounded-[2rem] border border-border/50">

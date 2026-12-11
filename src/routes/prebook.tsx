@@ -13,7 +13,7 @@ import { listPublicShows } from "@/lib/shows.functions";
 import { time12 } from "@/lib/shows";
 
 import { getAvailability, listBookableEvents, listPublicExecutives, listPublicHalls } from "@/lib/catalog.functions";
-import { getPaymentStatus, payForBooking, startPayment } from "@/lib/payments.functions";
+import { cancelBooking, getPaymentStatus, payForBooking, startPayment } from "@/lib/payments.functions";
 import { createBooking } from "@/lib/bookings.functions";
 
 export const Route = createFileRoute("/prebook")({
@@ -73,6 +73,7 @@ function Prebook() {
   const [form, setForm] = useState({ name: "", email: "", phone: "" });
   const [saving, setSaving] = useState(false);
   const [paying, setPaying] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [payError, setPayError] = useState<string | null>(null);
   const ticketRef = useRef<HTMLDivElement>(null);
   const [pending, setPending] = useState<{
@@ -210,7 +211,8 @@ function Prebook() {
   // Back from the payment gateway: /prebook?booking=<id> (Atom redirects here after payment).
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const bookingId = params.get("booking");
+    const resume = params.get("resume");
+    const bookingId = params.get("booking") ?? resume;
     if (params.get("payment") === "error") {
       toast.error("We couldn't read the payment result. If money was deducted, contact D Mojo Art with your booking ID.");
     }
@@ -234,6 +236,11 @@ function Prebook() {
         if (s.paymentStatus === "paid" && s.ticketCode) {
           setTicket({ code: s.ticketCode, paidAt: s.paidAt ?? new Date().toISOString(), merchantTransactionId: s.merchantTransactionId });
           toast.success("Payment successful — your ticket is ready.");
+        } else if (s.cancelled) {
+          setPending(null);
+          toast.error("This booking was cancelled. Please make a new booking.");
+        } else if (resume) {
+          // Came back through a "pay later" link: just reopen the payment window.
         } else {
           setPayError(s.failureReason ?? "Payment was not completed.");
           toast.error("Payment was not completed. You can try again.");
@@ -241,6 +248,22 @@ function Prebook() {
       })
       .catch(() => toast.error("Could not load your booking."));
   }, []);
+
+  async function cancel() {
+    if (!pending) return;
+    if (!window.confirm(`Cancel booking ${pending.ref}? Your seats will be released.`)) return;
+    setCancelling(true);
+    try {
+      await cancelBooking({ data: { bookingId: pending.id } });
+      toast.success(`Booking ${pending.ref} cancelled.`);
+      setPending(null);
+      setPayError(null);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not cancel the booking.");
+    } finally {
+      setCancelling(false);
+    }
+  }
 
   async function pay() {
     if (!pending) return;
@@ -583,15 +606,32 @@ function Prebook() {
             >
               {paying ? "Opening payment page…" : payError ? `Try again — pay ₹${pending.total}` : `Pay ₹${pending.total}`}
             </button>
-            <button
-              onClick={() => {
-                setPending(null);
-                setPayError(null);
-              }}
-              className="mt-3 w-full rounded-full border border-border px-6 py-3 text-sm"
-            >
-              Pay later
-            </button>
+            <div className="mt-3 grid grid-cols-2 gap-3">
+              <button
+                onClick={() => {
+                  toast.message(
+                    `Booking ${pending.ref} is held for a short time. Pay later at ${window.location.origin}/prebook?resume=${pending.id}`,
+                    { duration: 12000 },
+                  );
+                  setPending(null);
+                  setPayError(null);
+                }}
+                disabled={paying || cancelling}
+                className="rounded-full border border-border px-4 py-3 text-sm disabled:opacity-60"
+              >
+                Pay later
+              </button>
+              <button
+                onClick={cancel}
+                disabled={paying || cancelling}
+                className="rounded-full border border-destructive/60 px-4 py-3 text-sm text-destructive disabled:opacity-60"
+              >
+                {cancelling ? "Cancelling…" : "Cancel booking"}
+              </button>
+            </div>
+            <p className="mt-3 text-[11px] text-muted-foreground">
+              Pay later keeps your seats for about 15 minutes; after that they are released.
+            </p>
           </div>
         </div>
       )}

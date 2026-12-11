@@ -99,9 +99,55 @@ function ImageField({ value, onChange }: { value: string; onChange: (v: string) 
   );
 }
 
+/** Background video: paste a URL or upload a file (compressed to MP4 on the server when ffmpeg is installed). */
+function VideoField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => ref.current?.click()}
+          className="inline-flex items-center gap-2 border border-border px-3 py-2 text-xs font-bold hover:border-primary"
+        >
+          <ImagePlus className="size-4" /> {busy ? "Uploading & compressing…" : value ? "Replace video" : "Upload video"}
+        </button>
+        {value && (
+          <button type="button" onClick={() => onChange("")} className="border border-border px-3 py-2 text-xs font-bold hover:border-destructive">
+            Remove
+          </button>
+        )}
+      </div>
+      <input value={value} onChange={(e) => onChange(e.target.value)} placeholder="…or paste a video URL (.mp4)" className={input} aria-label="Video URL" />
+      <input
+        ref={ref}
+        type="file"
+        accept="video/mp4,video/webm,video/quicktime"
+        className="hidden"
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (!file) return;
+          setBusy(true);
+          try {
+            onChange(await uploadMedia(file, "blocks"));
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : "Upload failed.");
+          } finally {
+            setBusy(false);
+          }
+        }}
+      />
+    </div>
+  );
+}
+
 function FieldInput({ field, value, onChange }: { field: Exclude<BlockField, { kind: "list" }>; value: string; onChange: (v: string) => void }) {
   if (field.kind === "textarea") return <textarea rows={field.key === "body" ? 10 : 4} value={value} onChange={(e) => onChange(e.target.value)} className={input} />;
   if (field.kind === "image") return <ImageField value={value} onChange={onChange} />;
+  if (field.key === "videoUrl") return <VideoField value={value} onChange={onChange} />;
   if (field.kind === "select") {
     return (
       <select value={value} onChange={(e) => onChange(e.target.value)} className={input}>

@@ -37,6 +37,9 @@ export const startPayment = createServerFn({ method: "POST" })
     >`SELECT id, booking_ref, total_price, payment_status, email, phone FROM bookings WHERE id = ${data.bookingId}`;
     if (!b) throw new Error("Booking not found");
     if (b.payment_status === "paid") throw new Error("This booking is already paid.");
+    const [cancelled] = await sql<{ id: string }[]>`
+      SELECT id FROM payment_attempts WHERE booking_id = ${b.id} AND merch_txn_id LIKE 'CANCEL-%' LIMIT 1`;
+    if (cancelled) throw new Error("This booking was cancelled. Please make a new booking.");
 
     if (atom.paymentProvider() === "simulated") return { provider: "simulated" };
 
@@ -98,6 +101,8 @@ export type PaymentSummary = {
   customer: string;
   eventTitle: string;
   failureReason: string | null;
+  /** True when the customer cancelled this unpaid booking. */
+  cancelled: boolean;
   /** How the total was built (GST, service charge). Null for bookings made before GST was itemised. */
   breakup: PriceBreakup | null;
 };
@@ -151,12 +156,14 @@ export const getPaymentStatus = createServerFn({ method: "POST" })
 
     const [transaction] = await sql<{ merch_txn_id: string | null }[]>`
       SELECT merch_txn_id FROM payment_attempts
-      WHERE booking_id = ${row.id} AND merch_txn_id IS NOT NULL
+      WHERE booking_id = ${row.id} AND merch_txn_id NOT LIKE 'CANCEL-%'
       ORDER BY created_at DESC LIMIT 1`;
 
     const [last] = await sql<{ description: string | null }[]>`
       SELECT description FROM payment_attempts WHERE booking_id = ${row.id} AND status = 'failed'
       ORDER BY created_at DESC LIMIT 1`;
+    const [cancelledMarker] = await sql<{ id: string }[]>`
+      SELECT id FROM payment_attempts WHERE booking_id = ${row.id} AND merch_txn_id LIKE 'CANCEL-%' LIMIT 1`;
 
     return {
       id: row.id,
@@ -174,6 +181,7 @@ export const getPaymentStatus = createServerFn({ method: "POST" })
       customer: row.customer_name,
       eventTitle: row.event_title ?? "PremXL",
       failureReason: row.payment_status === "paid" ? null : (last?.description ?? null),
+      cancelled: row.payment_status !== "paid" && !!cancelledMarker,
       breakup: parseBreakup(row.price_breakup),
     };
   });
@@ -214,4 +222,41 @@ export const payForBooking = createServerFn({ method: "POST" })
           paid_at = ${dbTime(now)}, ticket_code = COALESCE(ticket_code, ${ticketCode}), status = 'confirmed'
       WHERE id = ${booking.id}`;
     return { ticketCode, paidAt: now.toISOString() };
+  });
+
+/**
+ * Customer cancels an unpaid booking from the payment window. Releases the seats straight away
+ * (inventory only counts paid bookings and unexpired pending holds). A paid booking can never be
+ * cancelled here. No schema change: the booking becomes payment_status 'failed' and a marker row
+ * (merch_txn_id 'CANCEL-…') in payment_attempts stops it being paid later.
+ */
+export const cancelBooking = createServerFn({ method: "POST" })
+  .validator((d: unknown) => bookingId.parse(d))
+  .handler(async ({ data }): Promise<{ cancelled: true }> => {
+    const atom = await import("@/server/atom.server");
+    const { sql, exec, uuid } = await import("@/server/db.server");
+
+    const [b] = await sql<{ id: string; payment_status: string }[]>`
+      SELECT id, payment_status FROM bookings WHERE id = ${data.bookingId}`;
+    if (!b) throw new Error("Booking not found");
+
+    // A payment may have gone through without the customer returning: settle with Atom before cancelling.
+    if (atom.paymentProvider() === "atom") {
+      const open = await sql<{ merch_txn_id: string }[]>`
+        SELECT merch_txn_id FROM payment_attempts WHERE booking_id = ${b.id} AND status = 'initiated'`;
+      for (const a of open) await atom.syncAttempt(a.merch_txn_id);
+    }
+
+    const res = await exec`
+      UPDATE bookings SET payment_status = 'failed', status = 'CANCELLED'
+      WHERE id = ${b.id} AND payment_status IN ('pending','failed')`;
+    if (!res.affectedRows) throw new Error("This booking is already paid and cannot be cancelled here.");
+
+    await exec`UPDATE payment_attempts SET status = 'failed', description = 'Cancelled by customer', completed_at = UTC_TIMESTAMP(3)
+               WHERE booking_id = ${b.id} AND status = 'initiated'`;
+    const marker = `CANCEL-${uuid().slice(0, 8)}`;
+    await exec`INSERT INTO payment_attempts (id, booking_id, merch_txn_id, merch_txn_date, amount, status, description, completed_at)
+               VALUES (${uuid()}, ${b.id}, ${marker}, ${new Date().toISOString().slice(0, 19).replace("T", " ")}, 0, 'failed',
+                       'Cancelled by customer', UTC_TIMESTAMP(3))`;
+    return { cancelled: true };
   });

@@ -104,3 +104,9 @@ Run the SQL in `db/migrations/` through phpMyAdmin if you can't run `npm run db:
 - **Legal document section:** *Full-width document (privacy policy, terms)* can be added to any page, or choose page type *Legal document* in Pages & SEO → Add new page. Its toolbar also has heading, sub-heading and paragraph buttons.
 - **Format:** text is stored as a small Markdown subset (`## Heading`, `**bold**`, `*italic*`, `[text](url)`, `- bullet`, `1. numbered`), see `src/lib/richtext.ts`. It is escaped when displayed and only http(s), mailto, tel, "/" and "#" links are kept. Text written earlier shows exactly as before. No database change is needed.
 - The starter privacy text is a placeholder only. Have your legal policies reviewed by a professional before publishing.
+
+## Pay later / cancel, and upload compression (stage 13)
+- **Payment window**: *Pay later* closes it and keeps the seats for `BOOKING_HOLD_MINUTES` (15); the booking can be reopened at `/prebook?resume=<bookingId>`. *Cancel booking* (`cancelBooking` in `src/lib/payments.functions.ts`) releases the seats at once. Paid bookings can never be cancelled there. No migration: the booking becomes `payment_status='failed'`, `status='CANCELLED'`, with a `CANCEL-…` marker row in `payment_attempts` that blocks later payment.
+- **Images** are shrunk in the browser (max 2400px, quality 0.82, PNG→WebP) before upload, and again on the server if `sharp` is installed (`npm i sharp`, optional).
+- **Video** (MP4/WebM/MOV, up to 150 MB, page sections only, e.g. the hero background) is transcoded to H.264 MP4 (max 1080p, CRF 28, faststart) when `ffmpeg` is installed: `sudo apt install ffmpeg` (or set `FFMPEG_PATH`). Without it the original is stored. Videos stream with Range support from `/media/*`.
+- nginx: copy `deploy/nginx.conf` (upload limit 160 MB, 15-minute timeout on `/api/upload`) and reload.
