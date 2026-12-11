@@ -1,4 +1,4 @@
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 
@@ -18,6 +18,7 @@ export function storageRoot(): string {
 }
 
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+export const MAX_VIDEO_BYTES = 150 * 1024 * 1024;
 export const UPLOAD_FOLDERS = ["posters", "blocks"] as const;
 
 const TYPES: Record<string, string> = {
@@ -27,6 +28,9 @@ const TYPES: Record<string, string> = {
   ".webp": "image/webp",
   ".gif": "image/gif",
   ".avif": "image/avif",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
 };
 
 export function contentTypeFor(path: string): string | null {
@@ -41,25 +45,46 @@ function safePath(relative: string): string | null {
 }
 
 export async function saveUpload(folder: (typeof UPLOAD_FOLDERS)[number], file: File): Promise<string> {
-  const ext = extname(file.name).toLowerCase();
-  if (!TYPES[ext] || !file.type.startsWith("image/")) throw new Error("Only JPG, PNG, WebP, GIF or AVIF images are allowed.");
-  if (file.size > MAX_UPLOAD_BYTES) throw new Error("Image is larger than 10 MB.");
-  const base = file.name.slice(0, -ext.length).replace(/[^\w-]+/g, "_").slice(0, 60) || "image";
+  let ext = extname(file.name).toLowerCase();
+  const type = TYPES[ext];
+  const isVideo = !!type?.startsWith("video/") && file.type.startsWith("video/");
+  const isImage = !!type?.startsWith("image/") && file.type.startsWith("image/");
+  if (!isImage && !isVideo) throw new Error("Allowed: JPG, PNG, WebP, GIF, AVIF images or MP4, WebM, MOV videos.");
+  if (isVideo && folder !== "blocks") throw new Error("Videos can only be uploaded for page sections.");
+  if (file.size > (isVideo ? MAX_VIDEO_BYTES : MAX_UPLOAD_BYTES)) {
+    throw new Error(isVideo ? "Video is larger than 150 MB." : "Image is larger than 10 MB.");
+  }
+  let data: Buffer = Buffer.from(await file.arrayBuffer());
+  const base = file.name.slice(0, -ext.length).replace(/[^\w-]+/g, "_").slice(0, 60) || (isVideo ? "video" : "image");
+
+  const compress = await import("./compress.server");
+  if (isVideo) {
+    const out = await compress.compressVideo(data, ext);
+    if (out) {
+      data = out;
+      ext = ".mp4";
+    }
+  } else {
+    data = await compress.compressImage(data, ext);
+  }
+
   const relative = `${folder}/${randomUUID()}-${base}${ext}`;
   const full = safePath(relative);
   if (!full) throw new Error("Invalid file name.");
   await mkdir(dirname(full), { recursive: true });
-  await writeFile(full, Buffer.from(await file.arrayBuffer()));
+  await writeFile(full, data);
   return relative;
 }
 
-export async function readUpload(relative: string): Promise<{ body: Buffer; type: string } | null> {
+/** Resolves a stored upload for serving (the route streams it, with Range support for video). */
+export async function readUpload(relative: string): Promise<{ path: string; size: number; type: string } | null> {
   const type = contentTypeFor(relative);
   const full = safePath(join(relative));
   if (!type || !full) return null;
   try {
-    if (!(await stat(full)).isFile()) return null;
-    return { body: await readFile(full), type };
+    const st = await stat(full);
+    if (!st.isFile()) return null;
+    return { path: full, size: st.size, type };
   } catch {
     console.warn(`[media] file not found: ${full} (STORAGE_DIR resolves to ${storageRoot()})`);
     return null;
